@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Secrets / local config (never commit real keys or a live token)
+.env
+*.local
+alpha/settings.local.json
+
+# Runtime state and logs
+alpha/state*.json
+alpha/*.log
+alpha/STOP
+alpha/.trader.lock
+run_alpha.log
+run_alpha25.log
+
+# Market data (large; download with bot_work/fetch_multi.py)
+bot_work/
+data/
+*.csv
+!alpha/fng.csv
+
+# OS junk
+.DS_Store
