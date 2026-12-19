@@ -209,19 +209,21 @@ class Bybit:
 
 
 # -------------------- Binance fallback klines --------------------
-_BIN_HOSTS = ["https://api.binance.com", "https://data-api.binance.vision"]
+_BIN_HOSTS = ["https://data-api.binance.vision", "https://api.binance.com"]
 _BIN_INTERVAL = {"1": "1m", "3": "3m", "5": "5m", "15": "15m", "30": "30m",
                  "60": "1h", "120": "2h", "240": "4h", "D": "1d"}
 
 
-def binance_klines(symbol, interval, limit=400, timeout=(5, 10)):
+def binance_klines(symbol, interval, limit=400, timeout=(4, 8), end_time=None):
     iv = _BIN_INTERVAL.get(interval, interval)
     last = None
     for host in _BIN_HOSTS:
         try:
-            r = requests.get(host + "/api/v3/klines",
-                             params={"symbol": symbol, "interval": iv,
-                                     "limit": min(limit, 1000)},
+            params = {"symbol": symbol, "interval": iv,
+                      "limit": min(int(limit), 1000)}
+            if end_time is not None:
+                params["endTime"] = int(end_time)
+            r = requests.get(host + "/api/v3/klines", params=params,
                              timeout=timeout)
             if r.status_code != 200:
                 last = f"HTTP {r.status_code}"
@@ -231,7 +233,9 @@ def binance_klines(symbol, interval, limit=400, timeout=(5, 10)):
             for k in rows:
                 bars.append({"ts": int(k[0]), "o": float(k[1]), "h": float(k[2]),
                              "l": float(k[3]), "c": float(k[4]), "v": float(k[5])})
-            return bars
+            if bars:
+                return bars
+            last = "empty response"
         except Exception as e:
             last = str(e)
     raise RuntimeError(f"binance fallback failed: {last}")

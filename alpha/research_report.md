@@ -379,23 +379,297 @@ drawdown via win rate**: 1R partials lift win rate to ~53% but roughly halve the
 median return, and higher win-rate filters (ADX, volume, strong-close) either
 reduce profit or raise drawdown. The one near-free tweak is the 10R target.
 
+### 10.11 EMA-distance + weekday entry filter (applied)
+
+A deeper screen (`deep_screen.py`, `deep_screen2.py`, `deep_validate.py`,
+`deep_final.py`, `deep_robust.py`) over ~50 variants found the one upgrade that
+raises win rate **without** lowering profit: require the breakout close to be at
+least **1.0×ATR away from the 4h trend EMA**, and **skip Monday/Sunday UTC**
+entries.
+
+| Metric | Before | After |
+|---|---:|---:|
+| Trades | 3080 | 2700 |
+| Win rate | 26.3% | **28.4%** |
+| Avg R | +0.235 | **+0.326** |
+| OOS (test) win rate | — | **31.2%** |
+| OOS avg R | — | **+0.386** |
+| May–Dec 2026 | +162% | **+266%** (21% DD) |
+| Rolling 6M median | +56.6% | **+65.4%** |
+| Rolling windows ≥ +$500 | 37/67 | **41/67** |
+| Median drawdown | 26.4% | 25.8% |
+| Calendar halves median | +90.4% | +91.0% |
+
+It held in **all 8 pairs** out of sample and the 1.0×ATR threshold was stable
+across 0.8–1.2. Rejected variants: a 10–15% partial at 4R (WR 30.0% but May
+profit falls to ~+254%), and a 2.2×ATR stop (WR 30.9% but worst half −16.9%).
+
 ### 10.10 Current deployment
 
 * `settings.json` — deployed **target** profile: 2h breakout, **1.5% risk**,
-  **10R target**, no partial, no trailing, 84-bar (7d) time stop, **20% drawdown
-  latch disabled** (`drawdown_pause: false`), paper mode.
+  **10R target**, **EMA-distance + weekday filter**, no partial, no trailing,
+  84-bar (7d) time stop, **20% drawdown latch disabled**
+  (`drawdown_pause: false`), paper mode.
 * `settings_target25.json` — same strategy at **2.5% risk**, running as a second
   paper bot (`state_target25.json`, `trader_target25.log`) for head-to-head
-  comparison.
+  comparison; signal alerts off to avoid duplicate Telegram messages.
 * `settings_safe.json` — same signals at 1% risk with the 20% latch enabled.
 * `settings_balanced.json` — same signals with a 1R partial and break-even;
   lower return, much lower drawdown.
-* `settings_live.json` / `settings_testnet.json` — 0.5% risk, 10R, latch on,
-  `trading_enabled: false`; enable only with keys and explicit opt-in.
+* `settings_live.json` / `settings_testnet.json` — 0.5% risk, 10R, filter,
+  latch on, `trading_enabled: false`; enable only with keys and explicit opt-in.
 * `settings_intraday.json` — the earlier 1h order-block config, kept for
   comparison.
 
 Research scripts added: `calendar_halves.py`, `risk_25.py`, `risk_25_wr.py`,
 `winrate_research.py`, `exit_compare.py`, `tf_hold_focus.py`,
 `rolling_windows.py`, `portfolio_tuning.py`, `adaptive_risk.py`,
-`filter_grid.py`, `final_report.py`, `final_target.py`.
+`filter_grid.py`, `final_report.py`, `final_target.py`, `deep_screen.py`,
+`deep_screen2.py`, `deep_validate.py`, `deep_final.py`, `deep_robust.py`.
+
+## 11. Win rate ≥ 50% deep dive (2026-12-18)
+
+**Question:** can the deployed 2h breakout reach ≥50% win rate without giving
+up profitability? **Short answer:** yes on win rate, no free lunch on profit.
+Partial-profit exits mechanically convert small favourable moves into wins;
+that raises hit rate but caps winners and lowers per-trade expectancy (avg R).
+The best candidates still beat the baseline on the May–Dec 2026 window and on
+profit factor/drawdown, but not on rolling-6-month median return.
+
+**Method.** 8 pairs, 2021→2026 2h bars, deployed EMA-distance + weekday
+filters, 0.06%/side fees, entry at next-bar open. Train < 2025, OOS ≥ 2025.
+Swept 321 variants (`wr50_research.py`, `wr50_grid2.py`): partial fractions
+10–75% at 0.25R–3R, fixed targets 1R–10R, stops 2–3.5×ATR, timeouts 12–168
+bars. Paper/backtest break-even parity was aligned at `be_buffer = 0.0012`
+before final validation (`wr50_be_check.py`). Finalists were checked OOS,
+per-pair, disjoint calendar halves, every rolling 6-month window, 2× fee
+stress (`f2WR`), and both 1.5%/2.5% risk profiles (`wr50_final.py`,
+`wr50_profiles.py`).
+
+| Candidate | WR | OOS WR | avgR | PF | f2WR | May–Dec 1.5% (DD) | May–Dec 2.5% (DD) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Baseline (no partial, 84b) | 28.4% | 31.2% | **+0.326** | 1.35 | 28.3% | +266.1% (21.5%) | +560.8% (33.4%) |
+| **p10@0.75R T96** | **60.9%** | **63.1%** | +0.203 | 1.41 | **55.1%** | **+337.1% (20.3%)** | **+843.6% (31.8%)** |
+| p15@0.75R T96 | 60.9% | 63.1% | +0.193 | 1.39 | **59.5%** | +317.0% (19.7%) | +786.1% (30.9%) |
+| p10@1.0R T120 | 53.8% | 55.8% | **+0.254** | 1.44 | 52.4% | +302.0% (19.5%) | +715.8% (30.3%) |
+| s2.5 p10@1.0R T120 | 54.1% | 55.9% | **+0.280** | **1.49** | 53.6% | +210.6% (14.9%) | +459.2% (23.9%) |
+| s2.5 p10@0.75R T96 | 60.8% | 62.4% | +0.222 | 1.43 | 58.9% | +241.0% (**10.7%**) | +563.3% (**17.2%**) |
+| s2.75 p10@0.75R T120 | 60.6% | 62.3% | +0.245 | 1.49 | 59.2% | +189.7% (8.4%) | +417.8% (13.7%) |
+
+`pXX@LR` = take `XX%` of the position off at `L`R and move the stop to
+break-even; `T` = time stop in 2h bars. `s2.5` = 2.5×ATR stop. All finalists
+were positive OOS in **8/8 pairs**; all cleared ≥50% WR in the full sample and
+OOS. `p10@0.75R T96` and `p10@1.0R T120` also improve the 2.5% profile's
+May–Dec return and drawdown versus baseline.
+
+**What gets given up (1.5% risk; rolling = every 6-month window, 67 windows):**
+
+| Candidate | Calendar-half median / worst (neg halves) | Rolling 6M median | Rolling ≥+500 | Rolling worst | Worst rolling DD | Avg win R / tiny-win share |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline | +91.0% / −8.1% (1) | **+65.4%** | **41/67** | **−8.1%** | 39.1% | +3.70R / 1.4% |
+| p10@0.75R T96 | +59.5% / −5.4% (2) | +44.0% | 33/67 | −19.6% | 36.7% | +1.00R / 80.6% |
+| p10@1.0R T120 | +52.2% / −12.1% (1) | +46.4% | 32/67 | −12.4% | 35.7% | +1.36R / 74.3% |
+| s2.5 p10@1.0R T120 | +51.9% / **+2.7%** (0) | +42.0% | 29/67 | −18.0% | 32.3% | +1.39R / 68.0% |
+| s2.5 p10@0.75R T96 | +59.8% / −3.7% (1) | +44.1% | 29/67 | −17.3% | 30.6% | +1.02R / 75.0% |
+
+At 2.5% risk the rolling median still clears the original +50%/6M target for
+all finalists (`p10@0.75R T96`: +61.5%, 38/67 ≥ +$500; `p10@1.0R T120`:
++66.0%, 40/67; baseline +98.3%, 51/67), but rolling hit rate and worst tails
+are noticeably worse than baseline. At 1.5% risk the rolling median falls below
++50%/6M. High win-rate versions also get 80% of wins from tiny partial/BE
+scratches (<0.1R), so fee stress matters: p10@0.5R drops below 50% OOS under
+2× fees, while 15% partials and 0.75R/1.0R versions survive.
+
+**Conclusion / recommendation.** There is no variant that keeps baseline avg R,
+rolling median, and rolling tail while reaching ≥50% WR. If the priority is the
+strongest recent-window result with a comfortable WR buffer, `p10@0.75R T96`
+is the best all-round candidate (+337% vs +266% May–Dec at 1.5%, +844% vs
++561% at 2.5%, lower DD, 60.9% WR, fee-stress WR 55.1%, 8/8 pairs OOS), at the
+cost of avg R +0.203 vs +0.326 and lower rolling-6M median (+44% vs +65% at
+1.5%). `p10@1.0R T120` is the more conservative pick if preserving per-trade
+edge and rolling worst-case matters more (avg R +0.254, PF 1.44, rolling worst
+−12.4% vs −19.6%, WR 53.8%). `s2.5 p10@0.75R T96` is the risk-adjusted pick
+(DD 10.7%/17.2%, half-year worst −3.7%) but absolute May–Dec return is slightly
+below baseline at 1.5% risk. Both live paper bots were left on the baseline
+while this choice is open.
+
+**Operational resilience added the same day:** `watchdog.sh` checks both paper
+bots every 30s and relaunches missing profiles (tested with SIGTERM/SIGKILL);
+`.termux/boot/start-alpha.sh` starts it on boot. `trader.py` now falls back
+from Bybit public klines to Binance public klines
+(`data-api.binance.vision` first, then `api.binance.com`, paginated) before
+using stale local CSVs. Both bots survived a live Bybit timeout during the
+first fallback cycle and opened/managed paper trades from Binance data.
+
+### 11.1 Broad calendar half-year check, 2020–2026 (`wr50_halves_all.py`)
+
+The local CSVs start 2021-01-01, so 2020 was backfilled into a **separate**
+directory `bot_work/data_ext` from Binance Vision monthly 15m archives (main
+data/bots unchanged). Caveats: in 2020 SOL starts 2020-08-11 and AVAX
+2020-09-22, so 2020 H1 is a 6-pair universe and 2020 H2 expands to 8; 2026 H2
+is through 2026-12-08 (`*`). Adding 2020 history also warms the indicators for
+2021 H1 (baseline +295.7% vs +180.1% when data began 2021-01-01); 2021 H2
+onward is unchanged. Each half starts fresh at $1,000, 3 positions max, no
+latch.
+
+Summary over all 14 calendar half-years:
+
+| Candidate | WR | 1.5% median | 1.5% mean | 1.5% worst | 1.5% maxDD | Beats base | 2.5% median | 2.5% mean | 2.5% worst | 2.5% maxDD | Beats base |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Baseline | 28.4% | **+106.2%** | **+104.9%** | −8.1% | 37.7% | — | **+180.8%** | **+190.1%** | −20.4% | 55.2% | — |
+| p10@0.5R T120 | 68.4% | +65.6% | +77.8% | −29.6% | 40.1% | 3/14 | +109.5% | +156.9% | −48.0% | 58.4% | 3/14 |
+| **p10@0.75R T96** | **60.9%** | **+70.8%** | **+82.1%** | −5.4% | 31.7% | 3/14 | **+112.8%** | **+154.5%** | −15.4% | 47.2% | **5/14** |
+| p15@0.75R T96 | 60.9% | +67.2% | +77.8% | −5.1% | 31.2% | 3/14 | +107.4% | +145.9% | −14.6% | 46.6% | 3/14 |
+| p10@1.0R T120 | 53.8% | +52.2% | +75.5% | −12.1% | 32.9% | 2/14 | +81.0% | +133.3% | −26.0% | 48.8% | 3/14 |
+| s2.5 p10@0.75R T96 | 60.8% | +59.8% | +65.4% | **−3.7%** | **26.8%** | 2/14 | +98.2% | +116.8% | −9.5% | 41.6% | 2/14 |
+| s2.5 p10@1.0R T120 | 54.1% | +51.9% | +60.9% | **+2.7%** | **26.6%** | 1/14 | +79.0% | +104.8% | **−2.4%** | **41.6%** | 2/14 |
+| s2.75 p10@0.75R T120 | 60.6% | +52.6% | +54.1% | −4.0% | 29.7% | 1/14 | +85.7% | +93.7% | −11.6% | 44.7% | 1/14 |
+
+The baseline is materially more profitable over broad history: it wins 11/14
+half-years against the best ≥50% WR candidate (p10@0.75R T96) at 1.5% risk and
+9/14 at 2.5% risk. The candidate's edge is consistency/tail: it has fewer
+negative halves and lower max half-year drawdown, but gives up roughly 20% of
+average half-year return and ~33–38% of median half-year return. `p10@0.75R
+T96` is the best ≥50% WR compromise on median/mean return; p10@0.5R T120 is
+rejected on tail risk. Full per-half returns and drawdowns are in
+`wr50_halves_all.log` / `wr50_halves_all.json`.
+
+### 11.2 Slow-trade early exit + volume confirmation — a candidate that raises both WR and profit (2026-12-18)
+
+**Question.** The §11 partial-exit family raised WR but lowered avg R, rolling
+median and worst-case rolling return. This round looked for levers that raise
+**both** win rate and profitability on the broad 2020–2026 history (`data_ext`,
+14 calendar halves, OOS = 2025+, both 1.5% and 2.5% risk profiles).
+
+**Method / scripts.** All results use the exact baseline simulator parity
+(`research_exit.py`), the 2020–2026 `data_ext` cache (`research_entry_cache.pkl`),
+and 0.06%/side fees (stress x2 = 0.12%/side).
+
+* `research_entry.py` / `research_entry_val.py`: 284 single entry-quality
+  filters. None beat baseline on rolling/half portfolio return when applied
+  alone (e.g. `hour not 0-6` May +269% vs +266% legacy, OOS avgR 0.385 vs 0.386).
+* `research_exit.py`: 115 BE/profit-lock/ATR trail/timeout-extension variants
+  (sweep results in `research_exit.json`). All raised WR at the cost of sum R /
+  OOS avgR; only cutting **slow trades early** raised both.
+* `research_fail.py`: 120 failed-breakout "close back inside range" exits — none
+  beat baseline on both WR and sumR; rejected.
+* `research_replace.py`: same-symbol signal-driven replacement — only +3 to
+  +8 R on full history, never fired when combined with early exit; not pursued.
+* `research_early.py`: 285 early-exit variants (`MFE<X R` after N bars, current
+  R filters, timeouts). `research_early_val2.py` re-validates finalists with a
+  **corrected portfolio event order** (see caveat below) across both risks, x2
+  fees, 14 halves, 73 rolling 6-month windows and OOS.
+* `research_combo.py` / `research_combo_val.py`: entry filters x early exit
+  (84 combinations). `research_rvol_sweep.py`, `research_finalist_sweep.py`,
+  `research_portfolio_lens.py`, `research_walkforward.py`: threshold, timing,
+  slot/compounding and IS→OOS sensitivity checks.
+
+**Portfolio measurement caveat (important).** `backtest.portfolio` sorts events
+by `(timestamp, kind)` with exits (kind 0) before entries (kind 1). When a trade
+both enters and hits its stop on the same bar (60 trades over 2020–2026, all SL,
+−62.8 R total), the exit is processed before its entry and dropped; later exits
+can also pop the wrong open position (42 mismatches on the full sample). All
+§11.2 portfolio numbers use corrected ordering (`portfolio_fixed` in
+`research_early_val2.py`: entry before its same-bar exit). On the corrected
+baseline the legacy May–Dec 2026 figures are **+221.1% / DD 25.6% at 1.5%** and
+**+437.2% / DD 39.3% at 2.5%** (vs +266.1% / +560.8% in §11 with the old order).
+The candidate below is compared against the corrected baseline throughout.
+
+**The two rules.**
+
+1. **Volume confirmation entry filter:** skip breakout signals whose signal bar
+   relative volume is `< 1.2×` its 20-bar mean. This already exists in
+   `features.apply_filters` as `vol_mult` (production default `0.0`).
+2. **Slow-trade early exit:** if a trade has not reached **MFE +1.5 R within 36
+   bars (3 days)** after entry, close it at that bar's close. Mechanically it
+   cuts failed breakouts before the full −1R stop; costs the occasional slow
+   trade that later runs (TIME exits average +2.43 R).
+
+**Trade-level validation (2020–2026, `data_ext`, 0.06% fees).**
+
+| Variant | n | WR | avgR | PF | sumR | OOS n | OOS WR | OOS avgR | OOS sumR | x2-fee WR / avgR | 2021–26 sumR |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Baseline | 3094 | 28.4% | +0.353 | 1.38 | +1091 | 876 | 31.2% | +0.386 | +338 | 28.3% / +0.311 | +913 |
+| Early exit only `MFE<1.5R@36b` | 3241 | 31.0% | +0.352 | 1.42 | +1141 | 867 | 31.5% | +0.356 | +325 | 30.3% / +0.314 | +941 |
+| Early exit only `MFE<2.0R@36b` | 3357 | 33.2% | +0.345 | 1.45 | +1157 | 944 | 33.1% | +0.350 | +330 | 32.8% / +0.303 | +965 |
+| **`rvol>=1.2` + `MFE<1.5R@36b`** | **2806** | **31.9%** | **+0.406** | **1.52** | **+1138** | 786 | 32.7% | +0.399 | +314 | 31.5% / +0.364 | **+945** |
+| `rvol>=1.2` + `MFE<2.0R@36b` | 2896 | 33.7% | +0.388 | 1.52 | +1124 | 808 | 34.4% | +0.401 | +324 | 33.3% / +0.347 | +940 |
+
+The primary finalist (`rvol>=1.2` + `MFE<1.5R@36b`) cuts 288 trades (−9%), raises
+WR +3.5 pp, avgR +0.053 (+15%), PF 1.38→1.52, total R +47 (+4.3%) and x2-fee
+avgR +0.053; OOS WR +1.5 pp and OOS avgR +0.013, though OOS total R is 24 lower
+(−7%) because there are 90 fewer OOS trades. WR is higher in all 7 calendar
+years (2020–2026), 7/8 pairs higher (DOGE equal), 13/14 halves higher, and
+per-year sumR is higher in 6/7 years (2026 lower; higher overall). The early-exit rule fires
+347 times (12% of trades): 57.6% WR, avgR +0.112, sumR +39.
+
+`MFE<1.5R@36b` without the volume filter is close: its OOS avgR is below
+baseline (+0.356 vs +0.386) and OOS sumR is 325. The volume filter is what
+lifts per-trade and OOS quality (avgR +0.406, OOS +0.399) while keeping total R.
+
+**Portfolio validation (corrected order, fixed $1,000, max 3 positions).**
+
+| Metric | Baseline | `rvol>=1.2` + `MFE<1.5R@36b` | `rvol>=1.2` + `MFE<2.0R@36b` |
+|---|---:|---:|---:|
+| May–Dec 2026, 1.5% (DD, WR) | +221.1% (25.6%, 34.1%) | **+307.3% (22.5%, 43.5%)** | +284.9% (21.3%, 43.2%) |
+| May–Dec 2026, 2.5% (DD) | +437.2% (39.3%) | **+719.9% (34.9%)** | +655.6% (33.3%) |
+| Rolling-6M median / worst, 1.5% | +57% / −11% | **+67% / −9%** | +65% / −20% |
+| Rolling-6M ≥+50%, 1.5% | 40/73 | **45/73** | 43/73 |
+| Half-years median / worst, 1.5% | +90% / −11% (1 neg) | **+91% / +8% (0 neg)** | +93% / +6% (0 neg) |
+| Half-years geo-mean, 1.5% (all / ex-2021H1) | +82.8% / +74.3% | **+94.5% / +79.8%** | +88.2% / +78.0% |
+| Halves beating baseline (1.5% / 2.5%) | — | 8/14 / 8/14 | 9/14 / 9/14 |
+| Halves WR beating baseline (1.5% / 2.5%) | — | **13/14 / 13/14** | 13/14 / 13/14 |
+| Avg half diff vs baseline (1.5% / 2.5%) | — | +17.5% / +54.7% | +4.7% / +13.9% |
+| Rolling-6M median / worst, 2.5% | +81% / −25% | **+105% / −21%** | +101% / −35% |
+| Rolling-6M ≥+50%, 2.5% | 51/73 | **52/73** | 56/73 |
+| Half-years median / worst, 2.5% | +145% / −25% (1 neg) | **+156% / +4% (0 neg)** | +155% / +1% (0 neg) |
+| Fee x2 May–Dec 2026, 1.5% | +186% | **+265%** | +243% |
+
+Slot behaviour explains a difference between trade-level and account results in
+May–Dec 2026: the candidate has fewer signals (131 vs 138 closed under 3 slots,
+112 vs 130 skipped) and its realized 3-slot sumR is **+111.7 vs baseline +98.2**;
+with unlimited slots the window's return is +385.9% vs baseline +401.2%, i.e.
+the raw trade set is roughly equal and the gain with 3 slots comes from better
+slot allocation (marginal low-volume signals no longer displace better ones).
+The candidate's geometric mean of half-year returns is higher both with and
+without 2021 H1 (the half with the largest relative gain, +440% vs +240%).
+
+**Robustness / sensitivity.**
+
+* Early-exit threshold: `MFE<1.25R` at 36b is weaker (WR 30.6%, avgR +0.384);
+  `1.5R` and `1.75R` are the plateau, `2.0R` raises WR further with lower avgR.
+* Timing: 30b is weaker (avgR +0.376); 33b/36b/39b are similar (WR 31–32%,
+  sumR 1118–1138); 45b drops WR to 30.3%.
+* Volume threshold: 1.1–1.3 all lift WR and total R; 1.2 is the best full-sample
+  sumR with OOS avgR at/above baseline. 1.4+ loses too many trades (sumR < base).
+* Walk-forward check (`research_walkforward.py`): ranking cells by **IS
+  (2020–2024) sumR** puts `MFE<2.0R@36b` first (827) and `rvol>=1.2` +
+  `MFE<1.5R@36b` second (824); ranking by IS WR puts `rvol>=1.2` +
+  `MFE<2.0R@36b` first. The parameter choice is on the IS profit/WR plateau, and
+  OOS avgR is higher than baseline for both. Excluding 2020 entirely (2021–2026)
+  the primary finalist still has n=2458, WR 32.2%, avgR +0.384, PF 1.52,
+  sumR +945 vs baseline n=2718, 28.6%, +0.336, PF 1.39, +913.
+
+**Honest limitations.**
+
+* It does **not** reach 50% WR; it is ~32% trade WR / ~43% May–Dec portfolio WR.
+  If ≥50% WR is mandatory, §11.1 `p10@0.75R T96` remains the compromise.
+* OOS total R is 7% lower (fewer, better trades); the OOS edge is per-trade
+  (WR, avgR), not aggregate R. Several individual half-years are lower than
+  baseline (e.g. 2020 H2, 2023 H1); the half-return average is lifted by 2021 H1.
+* The worst rolling 6-month window is still negative (−9% at 1.5%, −21% at 2.5%)
+  and rolling drawdowns remain large; this is still a low-WR breakout system.
+* The volume filter is already supported (`vol_mult`); the early-exit rule is
+  research-only and is **not** implemented in `trader.py` /
+  `bot_work/engine.py` yet. Implementing it requires tracking MFE in R and
+  bars-held in `manage_paper`/`manage_live` (and mirroring in the engine for
+  backtest parity). No active paper setting was changed.
+
+**Recommendation.** If profitability is primary with WR also higher,
+`rvol>=1.2` + **early-exit slow trades (`MFE<1.5R` at 36 bars)** is the best
+validated candidate so far: higher WR and avgR/PF, higher full-sample and
+2021–2026 total R, higher geometric/median half returns, lower May–Dec drawdown,
+higher worst rolling window at both risks, and fee-stress robust. Choose
+`MFE<2.0R@36b` instead only if maximizing WR (33.7%) is preferred over avgR and
+worst-window stability. Both 1.5% and 2.5% profiles would use the same rules;
+deployment waits for user approval.

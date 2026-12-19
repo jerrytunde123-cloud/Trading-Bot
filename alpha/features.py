@@ -7,6 +7,7 @@ fully closed, so there is no look-ahead.
 import csv
 import os
 import sys
+from datetime import datetime, timezone
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(HOME, "bot_work"))
@@ -373,8 +374,15 @@ def merge_first(*lists):
 
 
 def apply_filters(trig, f, bias="htf", vol_mult=0.0, fng="none",
-                  fng_lo=20, fng_hi=80, min_adx=0.0):
-    """Apply HTF bias, volume, sentiment and ADX filters to a trigger list."""
+                  fng_lo=20, fng_hi=80, min_adx=0.0,
+                  ema_dist_min=0.0, skip_dow=None, d=None):
+    """Apply HTF bias, volume, sentiment, ADX, momentum-extension and
+    weekday filters to a trigger list.
+
+    ema_dist_min: require |close - ema_trend| / atr >= this value, i.e. a
+    breakout must be meaningfully extended from the trend EMA (skips choppy
+    near-EMA breaks). skip_dow: iterable of UTC weekdays (Mon=0) to avoid.
+    """
     out = [None] * len(trig)
     for i, s in enumerate(trig):
         if not s:
@@ -399,6 +407,16 @@ def apply_filters(trig, f, bias="htf", vol_mult=0.0, fng="none",
             continue
         if min_adx and (f.htf_adx[i] or 0.0) < min_adx:
             continue
+        if ema_dist_min:
+            ets = f.ema_trend[i]
+            atr = f.atr[i]
+            if not ets or not atr:
+                continue
+            if abs(f.close[i] - ets) / atr < ema_dist_min:
+                continue
+        if skip_dow and d is not None:
+            if datetime.fromtimestamp(d["ts"][i] / 1000, timezone.utc).weekday() in skip_dow:
+                continue
         v = f.fng[i]
         if fng == "avoid_extremes" and v is not None and (v <= fng_lo or v >= fng_hi):
             continue
@@ -476,4 +494,7 @@ def strategy_signals(name, d, f, p):
                          fng=p.get("fng", "none"),
                          fng_lo=p.get("fng_lo", 20),
                          fng_hi=p.get("fng_hi", 80),
-                         min_adx=p.get("min_adx", 0.0))
+                         min_adx=p.get("min_adx", 0.0),
+                         ema_dist_min=p.get("ema_dist_min", 0.0),
+                         skip_dow=p.get("skip_dow"),
+                         d=d)

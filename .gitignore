@@ -19,7 +19,10 @@ run_alpha.log
 run_alpha25.log
 
 # Market data (large; download with bot_work/fetch_multi.py)
-bot_work/
+# Code helpers in bot_work are tracked; data, CSVs and caches are not.
+bot_work/*
+!bot_work/analyze.py
+!bot_work/engine.py
 data/
 *.csv
 !alpha/fng.csv

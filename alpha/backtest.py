@@ -35,8 +35,10 @@ def make_cfg(p):
         partial_frac=p.get("partial_frac", 0.5),
         trail_atr=p.get("trail_atr", 0.0),
         be_at=p.get("be_at", 0.0),
-        be_buffer=p.get("be_buffer", 0.0006),
+        be_buffer=p.get("be_buffer", 0.0012),
         timeout_bars=p.get("timeout_bars", 0),
+        early_exit_bars=p.get("early_exit_bars", 0),
+        early_exit_if_mfe_below=p.get("early_exit_if_mfe_below", -1.0),
         fee=p.get("fee", 0.0006),
         risk_frac=p.get("risk_frac", 0.01),
         max_leverage=p.get("max_leverage", 3.0),
@@ -93,13 +95,18 @@ def portfolio(trades_by_pair, cfg, t0_ts, t1_ts, max_positions=3,
     """
     events = []
     for sym, (d, tr) in trades_by_pair.items():
-        for t in tr:
+        for idx, t in enumerate(tr):
             entry_ts = t["ts"]
             exit_ts = d["ts"][t["i_exit"]]
             if entry_ts < t0_ts or exit_ts >= t1_ts:
                 continue
-            events.append((entry_ts, 1, sym, t, exit_ts))
-            events.append((exit_ts, 0, sym, t, exit_ts))
+            # Entries (1) come before exits (2) for a trade that enters and
+            # exits on the same bar; normal exits (0) still run first at a
+            # timestamp so the slot is free for a new entry.
+            same_bar = entry_ts == exit_ts
+            events.append((entry_ts, 1, sym, idx, t, exit_ts, True))
+            events.append((exit_ts, 2 if same_bar else 0, sym, idx, t,
+                           exit_ts, False))
     events.sort(key=lambda x: (x[0], x[1]))
 
     eq = start
@@ -108,11 +115,13 @@ def portfolio(trades_by_pair, cfg, t0_ts, t1_ts, max_positions=3,
     open_pos = {}
     realized = []
     skipped = 0
-    for when, kind, sym, t, exit_ts in events:
-        if kind == 0:
+    for when, kind, sym, idx, t, exit_ts, is_entry in events:
+        if not is_entry:
             if sym not in open_pos:
                 continue
-            notional = open_pos.pop(sym)
+            pos_idx, notional = open_pos.pop(sym)
+            if pos_idx != idx:
+                continue
             pnl = notional * t["net"]
             eq += pnl
             peak = max(peak, eq)
@@ -127,7 +136,7 @@ def portfolio(trades_by_pair, cfg, t0_ts, t1_ts, max_positions=3,
                 continue
             notional = min(eq * cfg.risk_frac / t["sl_dist_pct"],
                            eq * cfg.max_leverage)
-            open_pos[sym] = notional
+            open_pos[sym] = (idx, notional)
     n = len(realized)
     wins = sum(1 for x in realized if x[3] > 0)
     avg_r = sum(x[2]["R"] for x in realized) / n if n else 0.0

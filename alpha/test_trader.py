@@ -6,6 +6,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import features as F
 import trader as T
+import backtest as B
+import engine as E
 
 T.STATE_FILE = os.path.join(T.HERE, "test_state.json")
 
@@ -62,14 +64,54 @@ pos2 = {"symbol": "TESTUSDT", "side": 1, "side_name": "LONG", "entry": 100.0,
         "partial_done": False, "realized": 0.0, "entry_fee": 0.06,
         "entry_bar_ts": bar["ts"], "last_checked_ts": bar["ts"], "fee": 0.0006}
 state2["positions"]["TESTUSDT"] = pos2
+settings_noearly = dict(settings, strategy=dict(p, early_exit_bars=0))
 for k in range(1, 91):
     b = dict(bar)
     b["ts"] = bar["ts"] + k * T.BAR_MS
-    T.manage_paper(settings, state2, state2["positions"]["TESTUSDT"], [b])
+    T.manage_paper(settings_noearly, state2,
+                   state2["positions"]["TESTUSDT"], [b])
     if "TESTUSDT" not in state2["positions"]:
         break
 assert "TESTUSDT" not in state2["positions"], "timeout did not close"
+assert k == 84, (k, "expected timeout at bar 84")
 print(f"timeout ok: R={state2['stats']['total_r']:+.2f}")
+
+# early exit: close a slow trade at bar 36 when MFE < 1.5R
+state2b = T.fresh_state(settings_noearly)
+settings_early = dict(settings_noearly, strategy=dict(
+    p, early_exit_bars=36, early_exit_if_mfe_below=1.5))
+pos2b = {"symbol": "EARLYUSDT", "side": 1, "side_name": "LONG",
+         "entry": 100.0, "qty": 1.0, "sl": 90.0, "tp": 200.0,
+         "risk_usd": 10.0, "atr": 5.0, "partial_done": False,
+         "realized": 0.0, "entry_fee": 0.06, "fee": 0.0006,
+         "risk_dist": 10.0, "mfe_r": 0.0,
+         "entry_bar_ts": 1_700_000_000_000,
+         "last_checked_ts": 1_700_000_000_000}
+state2b["positions"]["EARLYUSDT"] = pos2b
+for k in range(1, 37):
+    b = {"ts": pos2b["entry_bar_ts"] + k * T.BAR_MS, "o": 100.0,
+         "h": 104.0, "l": 99.0, "c": 99.5, "v": 1.0}
+    T.manage_paper(settings_early, state2b, pos2b, [b])
+    if k < 36:
+        assert "EARLYUSDT" in state2b["positions"], (k, "closed too soon")
+    else:
+        assert "EARLYUSDT" not in state2b["positions"], "early exit missed"
+# engine parity for the same early-exit path
+d_early = {"ts": [pos2b["entry_bar_ts"] + k * T.BAR_MS for k in range(37)],
+           "o": [100.0] * 37, "h": [104.0] * 37, "l": [99.0] * 37,
+           "c": [99.5] * 37, "v": [1.0] * 37,
+           "_atr": [5.0] * 37, "_atr2": [5.0] * 37}
+tr_early = E.simulate(d_early, [1] + [None] * 36,
+                      B.make_cfg(dict(p, partial_at=0, trail_atr=0,
+                                      be_at=0, timeout_bars=84,
+                                      early_exit_bars=36,
+                                      early_exit_if_mfe_below=1.5)))
+assert len(tr_early) == 1 and tr_early[0]["reason"] == "EARLY"
+assert tr_early[0]["bars"] == 36, tr_early[0]["bars"]
+early_r = state2b["stats"]["total_r"]
+assert abs(early_r - tr_early[0]["R"]) < 0.01, (early_r, tr_early[0]["R"])
+print(f"early exit ok: bar 36, paper {early_r:+.4f}R "
+      f"engine {tr_early[0]['R']:+.4f}R")
 
 # trailing: a long's stop must ratchet up as price rises
 state5 = T.fresh_state(settings)
@@ -119,6 +161,52 @@ ok, why = T.risk_gate(dict(settings, drawdown_pause=False), state4b, 700.0,
                       "paper")
 assert ok and not state4b["paused"], (ok, why, state4b["paused"])
 print("risk gate ok: daily reset + optional drawdown latch")
+
+# partial exit + break-even parity: paper trader vs backtest engine
+p_part = dict(p)
+p_part.update({"atr_mult": 2.0, "rr": 10.0, "partial_at": 0.075,
+               "partial_frac": 0.15, "be_buffer": 0.0012,
+               "timeout_bars": 96, "fee": 0.0006})
+settings_p = dict(settings, strategy=p_part, telegram_token="",
+                  telegram_chat_id="")
+T.LOG_FILE = os.path.join(T.HERE, "test_trader.log")
+state6 = T.fresh_state(settings_p)
+t0 = 1_700_000_000_000
+synth = [
+    {"ts": t0, "o": 99.0, "h": 100.5, "l": 98.5, "c": 100.0, "v": 1.0},
+    {"ts": t0 + T.BAR_MS, "o": 100.0, "h": 107.5, "l": 99.9,
+     "c": 104.0, "v": 1.0},
+    {"ts": t0 + 2 * T.BAR_MS, "o": 104.0, "h": 105.0, "l": 100.1,
+     "c": 100.5, "v": 1.0},
+]
+s6 = {"ts": t0, "side": 1, "atr": 5.0, "close": 100.0, "i": 0}
+assert T.open_trade(settings_p, state6, "paper", None, "PARITYUSDT", s6, 1000.0)
+for b in synth[1:]:
+    if "PARITYUSDT" in state6["positions"]:
+        T.manage_paper(settings_p, state6, state6["positions"]["PARITYUSDT"],
+                       [b], None)
+assert "PARITYUSDT" not in state6["positions"], "synthetic trade did not close"
+d_syn = {k: [b[k] for b in synth] for k in ("ts", "o", "h", "l", "c", "v")}
+d_syn["_atr"] = [5.0, 5.0, 5.0]
+d_syn["_atr2"] = d_syn["_atr"]
+sig_syn = [1, None, None]
+cfg_syn = B.make_cfg(dict(p_part, risk_frac=settings_p["risk_pct"]))
+tr_syn = E.simulate(d_syn, sig_syn, cfg_syn)
+assert len(tr_syn) == 1 and tr_syn[0]["partial"]
+paper_r = state6["stats"]["total_r"]
+assert abs(paper_r - tr_syn[0]["R"]) < 0.01, (paper_r, tr_syn[0]["R"])
+print(f"partial/BE parity ok: paper {paper_r:+.4f}R engine {tr_syn[0]['R']:+.4f}R")
+
+# portfolio ordering: a trade that enters and stops out on the same bar must
+# still be counted (old event sort processed the exit before its entry).
+d_pf = {"ts": [1_700_000_000_000, 1_700_000_000_000 + T.BAR_MS,
+               1_700_000_000_000 + 2 * T.BAR_MS]}
+t_pf = {"ts": d_pf["ts"][1], "i_exit": 1, "net": -0.01, "R": -1.0,
+        "sl_dist_pct": 0.01}
+pf = B.portfolio({"PFUSDT": (d_pf, [t_pf])}, B.make_cfg(p),
+                 d_pf["ts"][0], d_pf["ts"][2] + 1)
+assert pf["n"] == 1 and abs(pf["final"] - 990.0) < 1e-9, pf
+print("portfolio same-bar ordering ok")
 
 os.remove(T.STATE_FILE)
 print("ALL TRADER TESTS PASSED")

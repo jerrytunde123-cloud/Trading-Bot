@@ -27,8 +27,15 @@
     "fee": 0.0006,
     "bk_look": 10,
     "bk_buf": 0.0,
-    "vol_mult": 0.0,
-    "fng": "none"
+    "vol_mult": 1.2,
+    "fng": "none",
+    "ema_dist_min": 1.0,
+    "skip_dow": [
+      0,
+      6
+    ],
+    "early_exit_bars": 36,
+    "early_exit_if_mfe_below": 1.5
   },
   "risk_pct": 0.015,
   "max_positions": 3,

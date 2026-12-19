@@ -198,7 +198,27 @@ def load_state(settings):
 # ------------------------------------------------------------ market data
 _BAR_CACHE = {}
 _LAST_FETCH = {}
+_LAST_SOURCE = {}
 _BREAKER_UNTIL = 0.0
+_BIN_BREAKER_UNTIL = 0.0
+
+
+def _binance_history(symbol, want=3200):
+    """Page Binance public klines backwards (fallback when Bybit is down)."""
+    out = []
+    end = None
+    while len(out) < want:
+        batch = X.binance_klines(symbol, INTERVAL, limit=1000, end_time=end)
+        if not batch:
+            break
+        out = batch + out
+        end = batch[0]["ts"] - 1
+        if len(batch) < 1000:
+            break
+    seen = {}
+    for b in out:
+        seen[b["ts"]] = b
+    return [seen[t] for t in sorted(seen)]
 
 
 def _bybit_klines(symbol, limit=1000, end=None):
@@ -278,8 +298,8 @@ def _local_bars(symbol):
 
 
 def fetch_bars(symbol, limit=None):
-    """Fetch closed candles, falling back to local data."""
-    global _BREAKER_UNTIL
+    """Fetch closed candles: Bybit -> Binance public -> local cache."""
+    global _BREAKER_UNTIL, _BIN_BREAKER_UNTIL
     if limit is None:
         limit = {60: 3200, 120: 1800, 240: 1200}.get(TF_MIN, 3200)
     now = time.time()
@@ -292,14 +312,29 @@ def fetch_bars(symbol, limit=None):
             if len(bars) >= 1000:
                 _BAR_CACHE[symbol] = bars
                 _LAST_FETCH[symbol] = now
+                _LAST_SOURCE[symbol] = "bybit"
                 return bars
         except Exception as e:
             log(f"{symbol} bybit data: {str(e)[:90]}")
-            _BREAKER_UNTIL = now + 90
+            _BREAKER_UNTIL = now + 300
+    if now >= _BIN_BREAKER_UNTIL:
+        try:
+            bars = _binance_history(symbol, limit)
+            bars = [b for b in bars if b["ts"] + BAR_MS <= int(now * 1000)]
+            if len(bars) >= 1000:
+                log(f"{symbol} data via Binance fallback ({len(bars)} bars)")
+                _BAR_CACHE[symbol] = bars
+                _LAST_FETCH[symbol] = now
+                _LAST_SOURCE[symbol] = "binance"
+                return bars
+        except Exception as e:
+            log(f"{symbol} binance data: {str(e)[:90]}")
+            _BIN_BREAKER_UNTIL = now + 300
     local = _local_bars(symbol)
     if local:
         local = [b for b in local if b["ts"] + BAR_MS <= int(now * 1000)]
         if len(local) >= 500:
+            _LAST_SOURCE[symbol] = "local"
             return local
     if symbol in _BAR_CACHE:
         return _BAR_CACHE[symbol]
@@ -513,8 +548,10 @@ def open_trade(settings, state, mode, bybit, symbol, sig, equity):
         "entry": entry, "qty": qty, "initial_qty": qty,
         "sl": sl, "tp": tp, "risk_usd": abs(entry - sl) * qty,
         "atr": sig["atr"], "partial_done": False, "realized": 0.0,
+        "risk_dist": abs(entry - sl), "mfe_r": 0.0,
         "entry_fee": entry * qty * p["fee"], "fee": p["fee"],
         "trail_atr": p.get("trail_atr", 0.0),
+        "be_buffer": p.get("be_buffer", 0.0012),
         "entry_bar_ts": sig["ts"], "opened_at": int(time.time()),
         "last_checked_ts": sig["ts"], "mode": mode, "order_id": order_id,
     }
@@ -537,7 +574,7 @@ def open_trade(settings, state, mode, bybit, symbol, sig, equity):
 
 # ------------------------------------------------------------- management
 def be_level(pos):
-    return pos["entry"] * (1 + pos["side"] * 0.0012)
+    return pos["entry"] * (1 + pos["side"] * pos.get("be_buffer", 0.0012))
 
 
 def partial_price(pos, p):
@@ -614,11 +651,34 @@ def do_partial(settings, state, mode, bybit, pos, price):
         f"Closed {pqty} at {price:.6g}\nSL → break-even."))
 
 
+def _init_mfe(pos, bars):
+    """Rebuild MFE (R) for a position saved before early-exit tracking."""
+    risk = pos.get("risk_dist") or abs(pos["entry"] - pos["sl"])
+    if not risk:
+        return 0.0
+    m = pos.get("mfe_r") or 0.0
+    start = pos.get("entry_bar_ts", 0)
+    last = pos.get("last_checked_ts", 0)
+    for b in bars:
+        if b["ts"] <= start or (last and b["ts"] > last):
+            continue
+        if pos["side"] == 1:
+            m = max(m, (b["h"] - pos["entry"]) / risk)
+        else:
+            m = max(m, (pos["entry"] - b["l"]) / risk)
+    return m
+
+
 def manage_paper(settings, state, pos, bars, atr_by_ts=None):
     p = settings["strategy"]
     side = pos["side"]
     last = pos.get("last_checked_ts", 0)
     trail = pos.get("trail_atr", 0.0) or p.get("trail_atr", 0.0) or 0.0
+    risk_dist = pos.get("risk_dist") or abs(pos["entry"] - pos["sl"])
+    if pos.get("mfe_r") is None:
+        pos["mfe_r"] = _init_mfe(pos, bars)
+    early_bars = int(p.get("early_exit_bars", 0) or 0)
+    early_mfe = p.get("early_exit_if_mfe_below")
     for b in bars:
         if b["ts"] <= last:
             continue
@@ -644,9 +704,21 @@ def manage_paper(settings, state, pos, bars, atr_by_ts=None):
                     pos["sl"] = max(pos["sl"], b["h"] - trail * a)
                 else:
                     pos["sl"] = min(pos["sl"], b["l"] + trail * a)
+        # 5) track MFE and cut slow trades early
+        if risk_dist:
+            if side == 1:
+                pos["mfe_r"] = max(pos.get("mfe_r") or 0.0,
+                                   (b["h"] - pos["entry"]) / risk_dist)
+            else:
+                pos["mfe_r"] = max(pos.get("mfe_r") or 0.0,
+                                   (pos["entry"] - b["l"]) / risk_dist)
         pos["last_checked_ts"] = b["ts"]
-        # 5) time stop
         held = (b["ts"] - pos["entry_bar_ts"]) // BAR_MS
+        if (early_bars and early_mfe is not None and held >= early_bars
+                and (pos.get("mfe_r") or 0.0) < early_mfe):
+            close_record(settings, state, "paper", pos, b["c"], "EARLY")
+            return
+        # 6) time stop
         if p.get("timeout_bars") and held >= p["timeout_bars"]:
             close_record(settings, state, "paper", pos, b["c"], "TIME")
             return
@@ -685,6 +757,11 @@ def manage_live(settings, state, mode, bybit, pos, bars, atr_by_ts=None):
     side = pos["side"]
     trail = pos.get("trail_atr", 0.0) or p.get("trail_atr", 0.0) or 0.0
     last = pos.get("last_checked_ts", 0)
+    risk_dist = pos.get("risk_dist") or abs(pos["entry"] - pos["sl"])
+    if pos.get("mfe_r") is None:
+        pos["mfe_r"] = _init_mfe(pos, bars)
+    early_bars = int(p.get("early_exit_bars", 0) or 0)
+    early_mfe = p.get("early_exit_if_mfe_below")
     for b in bars:
         if b["ts"] <= last:
             continue
@@ -711,6 +788,23 @@ def manage_live(settings, state, mode, bybit, pos, bars, atr_by_ts=None):
                         log(f"{sym}: trail stop update failed {e}")
         pos["last_checked_ts"] = b["ts"]
         held = (b["ts"] - pos["entry_bar_ts"]) // BAR_MS
+        if risk_dist:
+            if side == 1:
+                pos["mfe_r"] = max(pos.get("mfe_r") or 0.0,
+                                   (b["h"] - pos["entry"]) / risk_dist)
+            else:
+                pos["mfe_r"] = max(pos.get("mfe_r") or 0.0,
+                                   (pos["entry"] - b["l"]) / risk_dist)
+        if (early_bars and early_mfe is not None and held >= early_bars
+                and (pos.get("mfe_r") or 0.0) < early_mfe):
+            try:
+                bybit.close_position(sym, "Buy" if side == 1 else "Sell",
+                                     pos["qty"])
+                close_record(settings, state, mode, pos,
+                             bybit.ticker(sym), "EARLY")
+            except Exception as e:
+                log(f"{sym}: early close failed {e}")
+            return
         if p.get("timeout_bars") and held >= p["timeout_bars"]:
             try:
                 bybit.close_position(sym, "Buy" if side == 1 else "Sell",

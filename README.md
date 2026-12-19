@@ -13,7 +13,11 @@ risk management, and Telegram signal alerts.
 
 * **Bias (4h):** long only while EMA20 > EMA50 and price > EMA50; short on the mirror.
 * **Entry (2h):** a closed 2h candle breaks the prior 10-bar high/low in the bias direction.
-* **Exit:** 2×ATR stop, 10R target, no trailing, 84-bar (7-day) time stop.
+* **Entry filters:** breakout close at least 1.0×ATR beyond the 4h trend EMA;
+  no Monday/Sunday UTC entries; signal-bar relative volume ≥ 1.2× its 20-bar mean.
+* **Exit:** 2×ATR stop, 10R target, no trailing, 84-bar (7-day) time stop, plus a
+  slow-trade early exit — if the trade has not reached +1.5R MFE within 36 bars
+  (3 days), close it at that bar's close.
 * **Risk:** 1.5% of equity per trade, max 3 concurrent positions, 3× leverage cap,
   3% daily-loss pause. A separate 2.5% profile is included for comparison.
 
@@ -23,14 +27,18 @@ open (verified by `alpha/test_parity.py`).
 ## Layout
 
 ```
-exchange.py          # Bybit V5 REST client + paper broker
+exchange.py          # Bybit V5 REST client + paper broker (Binance kline fallback)
 requirements.txt
+bot_work/
+  engine.py          # execution/backtest engine (intrabar stop/target/early exit)
+  analyze.py         # resampling helper used by features/backtest
 alpha/
   trader.py          # paper / testnet / live trader (--loop, --once, --status)
   features.py        # causal features, triggers, filters, HTF bias
   backtest.py        # split, metrics, portfolio simulator
   test_*.py          # feature / parity / trader tests
   research*.py       # backtests and edge studies
+  research*.json     # saved research results (finalist validation, sweeps)
   settings*.json     # strategy/risk profiles (secrets blanked)
   README.md          # detailed strategy, results and usage
   research_report.md # full results, feasibility math, caveats
@@ -38,7 +46,10 @@ alpha/
 ```
 
 `alpha/trader.py` adds the repo root to `sys.path`, so `exchange.py` must stay
-one level above `alpha/`.
+one level above `alpha/`. Backtests and the tests that load local history need
+the 15m CSVs under `bot_work/data/` (not committed — see `.gitignore`). The
+paper trader fetches candles from Bybit with an automatic Binance public
+fallback, so `bot_work/data/` is optional for live/paper operation.
 
 ## Quick start (paper — no keys needed)
 
@@ -85,8 +96,8 @@ All profiles live in `alpha/`:
 
 | File | Risk | Notes |
 |---|---|---|
-| `settings.json` | 1.5% | deployed target, 10R, no latch |
-| `settings_target25.json` | 2.5% | higher return/drawdown comparison |
+| `settings.json` | 1.5% | deployed target, 10R, volume filter + early exit, no latch |
+| `settings_target25.json` | 2.5% | same rules at higher risk/drawdown |
 | `settings_safe.json` | 1.0% | 20% drawdown latch on |
 | `settings_balanced.json` | 1.0% | 1R partial + break-even |
 | `settings_testnet.json` / `settings_live.json` | 0.5% | live templates, latch on, disabled |

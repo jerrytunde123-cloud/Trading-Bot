@@ -28,7 +28,12 @@
     "bk_look": 10,
     "bk_buf": 0.0,
     "vol_mult": 0.0,
-    "fng": "none"
+    "fng": "none",
+    "ema_dist_min": 1.0,
+    "skip_dow": [
+      0,
+      6
+    ]
   },
   "risk_pct": 0.005,
   "max_positions": 3,

@@ -16,11 +16,20 @@ with its own settings, state and trader.
   EMA50; short only on the mirror. Higher timeframe is used only for bias.
 * **Entry (2h):** a closed 2h candle breaks the prior 10-bar high (long) or low
   (short) in the direction of the 4h bias.
+* **Entry filter:** the breakout close must be at least **1.0×ATR away from the
+  4h trend EMA** (`ema_dist_min: 1.0`), so it only takes meaningful extensions,
+  not breakouts that are already hugging the mean; **no entries on Monday or
+  Sunday UTC** (`skip_dow: [0, 6]`); and the signal bar's relative volume must
+  be at least **1.2× its 20-bar mean** (`vol_mult: 1.2`) to confirm real
+  participation. The filters raise win rate *and* average R out of sample
+  (see §10.11 and §11.2).
 * **Exit:** 2×ATR stop, a **10R target** (still lets a winner run, but takes the
   occasional big trend instead of only relying on the 7-day time stop),
-  **no trailing stop**, and an 84-bar (7-day) time stop. The aggressive profile
-  takes no partial; `settings_balanced.json` takes 50% at 1R and moves the stop
-  to break-even.
+  **no trailing stop**, an 84-bar (7-day) time stop, and a **slow-trade early
+  exit**: if the trade has not reached **+1.5R MFE within 36 bars (3 days)**,
+  close it at that bar's close (`early_exit_bars: 36`,
+  `early_exit_if_mfe_below: 1.5`). The deployed profiles take no partial;
+  `settings_balanced.json` takes a partial and moves the stop to break-even.
 * **Risk:** the deployed target profile risks **1.5% of equity per trade**, max
   3 concurrent positions, max 3× leverage, 3% daily loss pause, and the 20%
   max-drawdown latch is **disabled** (`drawdown_pause: false`) to let the
@@ -32,17 +41,29 @@ with its own settings, state and trader.
 Signals are computed only on **closed** candles. The bot acts at the open of the
 next 2h candle, matching `engine.simulate` (verified by `test_parity.py`).
 
-The deployed target profile (now on a **10R target** instead of 50R) turned
-$1,000 into **$2,704.14 (+170.4%)** from 2026-05-01 to 2026-12-08, with a
-**26.2% max drawdown**. Across 67 rolling 6-month windows the median is
-**+55.4%** and **35/67 (52%)** cleared +$500, but the worst window was −27.2%
-and the worst drawdown was 39.5%. On **12 disjoint calendar half-years
-(2021 H1 → 2026 H2)** the 1.5%/10R profile had a median of **+90.4%**, only
-**1 losing half** (2022 H2, −4.1%), a 37.7% worst drawdown, and 9/12 halves
-above +50%. The 2.5%/10R profile roughly doubles the median (~+139%) but also
-carries ~42% median and ~55% worst drawdowns. The safe 1% profile has a lower
-median (+34.2%) and ~20% drawdowns. Read `research_report.md` §10 before
-treating the target as reliable.
+The deployed target profile (**10R target + EMA-distance, weekday and volume
+filters + slow-trade early exit**, 2020–2026 history) has trade WR **31.9%**,
+avgR **+0.406**, PF 1.52 and total R **+1138** versus baseline 28.4% / +0.353 /
+1.38 / +1091 (`data_ext`, 0.06%/side fees; OOS 2025–2026: WR 32.7%, avgR
++0.399). On the May–Dec 2026 window (3 slots, corrected portfolio event order)
+$1,000 becomes **$4,073 (+307%)** with **22.5% max drawdown** at 1.5% risk;
+`settings_target25.json` (2.5% risk) reaches **$8,199 (+720%)** with 34.9%
+drawdown. Across 73 rolling 6-month windows the median is **+67%** at 1.5%
+(+105% at 2.5%), worst −9% / −21%, and 45/73 (52/73) clear +50%. On **14
+disjoint calendar half-years (2020 H1 → 2026 H2)** the median is **+91%**
+(+156% at 2.5%), worst **+8%** (+4%), no negative halves, and WR is higher than
+baseline in 13/14 halves. The older +266% / +561% May–Dec figures used a
+portfolio ordering that dropped same-bar stop-outs; see `research_report.md`
+§11.2 for the corrected comparison. Read §10–§11.2 before treating the target
+as reliable.
+
+**Deployment note (2026-12-18):** the early-exit rule is implemented in
+`trader.py` (paper and live) and `../bot_work/engine.py` / `backtest.py`
+(backtest parity), and both `settings.json` (1.5%) and
+`settings_target25.json` (2.5%) carry the new parameters. The alternative
+profiles (`settings_safe.json`, `settings_balanced.json`, `settings_testnet.json`,
+`settings_live.json`) keep their older exit rules (no volume filter or early
+exit), and `settings_live.json` ships with `trading_enabled: false`.
 
 ## Signal families available
 
@@ -94,7 +115,22 @@ default. The others are available for further research.
 | `portfolio_tuning.py` | position-count and portfolio construction tests |
 | `adaptive_risk.py` | latch vs taper vs cooldown vs no-brake |
 | `final_report.py` | clean numbers for the deployed profile |
-| `research_report.md` | full results and honest limitations |
+| `deep_screen.py` / `deep_screen2.py` | ~50-variant filter/exit screens |
+| `deep_validate.py` | OOS + per-pair + per-half validation of finalists |
+| `deep_final.py` / `deep_robust.py` | chosen-filter deep numbers and robustness |
+| `wr50_research.py` / `wr50_grid2.py` | ≥50% WR exit/stop/timeout screens (321 variants) |
+| `wr50_final.py` | OOS, rolling-6M, fee-stress and half-year validation of finalists |
+| `wr50_profiles.py` | 1.5% vs 2.5% risk backtests for win-rate finalists |
+| `wr50_halves_all.py` | all Jan–Jun / Jul–Dec halves 2020–2026 at 1.5% and 2.5% |
+| `research_entry.py` / `research_entry_val.py` | entry-quality filter screen + portfolio validation |
+| `research_exit.py` | extended exit simulator (baseline parity): early exit, BE, locks, trail, extension |
+| `research_early.py` / `research_early_val2.py` | slow-trade early-exit sweep + corrected-order portfolio validation |
+| `research_fail.py` / `research_replace.py` | failed-breakout exits and signal-driven replacement screens (rejected) |
+| `research_combo.py` / `research_combo_val.py` | entry filters × early exit (84 combos) + validation |
+| `research_rvol_sweep.py` / `research_finalist_sweep.py` | volume-threshold, timing and MFE sensitivity of the finalist |
+| `research_portfolio_lens.py` / `research_walkforward.py` / `research_finalist_detail.py` | slot/compounding lens, IS→OOS check, finalist breakdown |
+| `watchdog.sh` | relaunch watchdog for both paper bots (30s check) |
+| `research_report.md` | full results and honest limitations (§11.1 = ≥50% WR study, §11.2 = WR+profit candidate) |
 
 ## Usage
 
@@ -118,6 +154,9 @@ python trader.py --resume     # clear a latched drawdown pause
 # launch both risk profiles side by side (separate state + log files)
 setsid nohup ./run_alpha.sh settings.json >> run_alpha.log 2>&1 < /dev/null &
 setsid nohup ./run_alpha.sh settings_target25.json >> run_alpha25.log 2>&1 < /dev/null &
+
+# optional: relaunch watchdog (checks both profiles every 30s)
+setsid nohup ./watchdog.sh >> watchdog.log 2>&1 < /dev/null &
 
 # safer / balanced profiles
 ./run_alpha.sh settings_safe.json       # 1% risk + 20% latch
@@ -206,8 +245,10 @@ each profile can message you. Leave them blank to disable.
 * Backtests use `../bot_work/data/{SYMBOL}_15m.csv`, resampled to the target
   timeframe.
 * The live trader fetches ~1,800 2h candles from Bybit (paginated) so the 4h
-  EMA200 is fully warmed, and falls back to the local CSVs if the network is
-  down.
+  EMA200 is fully warmed. If Bybit is unreachable, it falls back to public
+  Binance klines (`data-api.binance.vision` then `api.binance.com`, paginated)
+  and only then to the local CSVs. A 5-minute circuit breaker avoids stalling on
+  a dead host; the watchdog relaunches either bot if it is killed.
 * Fear & Greed history is cached in `fng.csv`.
 
 ## Caveats
